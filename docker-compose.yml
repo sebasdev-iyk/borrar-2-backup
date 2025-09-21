@@ -1,0 +1,46 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=False
+      - DATABASE_URL=postgresql://psichat_user:psichat_password@db:5432/psichat
+      - SECRET_KEY=tu_clave_secreta_super_segura_aqui_cambiala_en_produccion_minimo_32_caracteres
+      - GEMINI_API_KEY=AIzaSyCMbhh8Prtt9Dn3wh8RBcV8dI5NZP3hjfs
+    volumes:
+      - ./backend/logs:/app/logs
+      - ./backend/ml_models:/app/ml_models
+    depends_on:
+      - db
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://backend:8000
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: psichat
+      POSTGRES_USER: psichat_user
+      POSTGRES_PASSWORD: psichat_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

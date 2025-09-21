@@ -1,0 +1,299 @@
+ia recuerda que lo que yo quiero es clonar el repositorio en otra maquina y que se ejecute simplemete con ejecutar docke compose up sin hacer cosas adicionales asi asegurate de cumplir eso 
+# Pasos para Dockerizar PsiChat con Docker Compose
+
+## 1. Crear Dockerfile para el Backend
+
+Crear `backend/Dockerfile` con el siguiente contenido:
+
+```dockerfile
+# backend/Dockerfile
+FROM python:3.9-slim
+
+WORKDIR /app
+
+# Instalar dependencias del sistema
+RUN apt-get update && apt-get install -y \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copiar archivos de requerimientos
+COPY requirements.txt .
+
+# Instalar dependencias de Python
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copiar código fuente
+COPY . .
+
+# Crear directorios necesarios
+RUN mkdir -p logs ml_models/emotion_detection ml_models/style_classification uploads temp
+
+# Entrenar modelos ML (si es necesario)
+# RUN python ml_models/emotion_detection/train.py
+# RUN python ml_models/style_classification/train.py
+
+# Exponer puerto
+EXPOSE 8000
+
+# Comando por defecto
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+## 2. Crear Dockerfile para el Frontend
+
+Crear `frontend/Dockerfile` con el siguiente contenido:
+
+```dockerfile
+# frontend/Dockerfile
+FROM node:18-alpine
+
+WORKDIR /app
+
+# Copiar package.json y package-lock.json
+COPY package*.json ./
+
+# Instalar dependencias
+RUN npm ci --only=production
+
+# Copiar código fuente
+COPY . .
+
+# Construir la aplicación
+RUN npm run build
+
+# Instalar serve para servir la aplicación
+RUN npm install -g serve
+
+# Exponer puerto
+EXPOSE 5173
+
+# Comando por defecto
+CMD ["serve", "-s", "dist", "-l", "5173"]
+```
+
+## 3. Crear docker-compose.yml en la raíz del proyecto
+
+Crear `docker-compose.yml` en la raíz del proyecto con el siguiente contenido:
+
+```yaml
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=False
+      - DATABASE_URL=sqlite:///./psichat.db
+      - SECRET_KEY=tu_clave_secreta_super_segura_aqui_cambiala_en_produccion_minimo_32_caracteres
+      - GEMINI_API_KEY=AIzaSyCMbhh8Prtt9Dn3wh8RBcV8dI5NZP3hjfs
+    volumes:
+      - ./backend/logs:/app/logs
+      - ./backend/ml_models:/app/ml_models
+    depends_on:
+      - db
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://backend:8000
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  db:
+    image: postgres:13
+    environment:
+      POSTGRES_DB: psichat
+      POSTGRES_USER: psichat_user
+      POSTGRES_PASSWORD: psichat_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+```
+
+## 4. Actualizar configuración del Backend
+
+Actualizar `backend/app/core/config.py` para usar PostgreSQL en producción:
+
+```python
+# En la sección de configuración específica por entorno, agregar:
+elif settings.ENVIRONMENT == "production":
+    # Usar PostgreSQL en producción
+    if not settings.DATABASE_URL.startswith("postgresql://"):
+        settings.DATABASE_URL = "postgresql://psichat_user:psichat_password@db:5432/psichat"
+```
+
+## 5. Modificar el archivo de inicialización de la base de datos
+
+Actualizar `backend/init_db.py` para manejar mejor la inicialización:
+
+```python
+# backend/init_db.py
+"""
+Script para crear las tablas de la base de datos.
+Debe ejecutarse una sola vez (o cada vez que se modifiquen los modelos).
+"""
+
+from app.db.models import Base
+from app.db.session import engine
+import os
+
+def init():
+    # Solo crear tablas si no existen
+    if not os.path.exists("psichat.db") or os.environ.get("DATABASE_URL", "").startswith("postgresql"):
+        print("🛠️  Creando tablas en la base de datos...")
+        Base.metadata.create_all(bind=engine)
+        print("✅ Tablas creadas exitosamente.")
+    else:
+        print("✅ Las tablas ya existen en la base de datos.")
+
+if __name__ == "__main__":
+    init()
+```
+
+## 6. Crear script de inicialización para Docker
+
+Crear `backend/init.sh` con permisos de ejecución:
+
+```bash
+#!/bin/bash
+# backend/init.sh
+
+# Inicializar base de datos
+python init_db.py
+
+# Iniciar la aplicación
+exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Dar permisos de ejecución:
+```bash
+chmod +x backend/init.sh
+```
+
+## 7. Actualizar el Dockerfile del Backend para usar el script de inicialización
+
+Modificar `backend/Dockerfile`:
+
+```dockerfile
+# backend/Dockerfile
+FROM python:3.9-slim
+
+WORKDIR /app
+
+# Instalar dependencias del sistema
+RUN apt-get update && apt-get install -y \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copiar archivos de requerimientos
+COPY requirements.txt .
+
+# Instalar dependencias de Python
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copiar código fuente
+COPY . .
+
+# Crear directorios necesarios
+RUN mkdir -p logs ml_models/emotion_detection ml_models/style_classification uploads temp
+
+# Hacer ejecutable el script de inicialización
+RUN chmod +x init.sh
+
+# Exponer puerto
+EXPOSE 8000
+
+# Comando por defecto
+CMD ["./init.sh"]
+```
+
+## 8. Actualizar README.md con instrucciones de Docker
+
+Agregar al final de `README.md`:
+
+```markdown
+## 🐳 Dockerización
+
+### Usando Docker Compose (Recomendado)
+
+Para ejecutar la aplicación con Docker Compose:
+
+```bash
+# Clonar el repositorio
+git clone <url_del_repositorio>
+cd PSICHAT-FINAL
+
+# Ejecutar con Docker Compose
+docker-compose up --build
+```
+
+La aplicación estará disponible en:
+- **Frontend**: http://localhost:5173
+- **Backend API**: http://localhost:8000
+- **Documentación API**: http://localhost:8000/docs
+
+### Variables de Entorno para Docker
+
+Las variables de entorno se configuran en el archivo `docker-compose.yml`. Puedes modificarlas según tus necesidades.
+
+### Volúmenes de Docker
+
+- `postgres_data`: Almacena los datos de la base de datos PostgreSQL
+- `backend/logs`: Almacena los logs del backend
+- `backend/ml_models`: Almacena los modelos de machine learning
+
+### Comandos útiles de Docker
+
+```bash
+# Detener los contenedores
+docker-compose down
+
+# Ver los logs
+docker-compose logs
+
+# Reconstruir los contenedores
+docker-compose up --build --force-recreate
+
+# Acceder a la terminal del contenedor backend
+docker-compose exec backend bash
+
+# Acceder a la terminal del contenedor frontend
+docker-compose exec frontend sh
+```
+```
+
+## 9. (Opcional) Entrenar modelos ML en el contenedor
+
+Si es necesario entrenar los modelos ML al construir la imagen, descomentar las líneas en el Dockerfile del backend:
+
+```dockerfile
+# Entrenar modelos ML (si es necesario)
+RUN python ml_models/emotion_detection/train.py
+RUN python ml_models/style_classification/train.py
+```
+
+## 10. Prueba final
+
+Para verificar que todo funciona correctamente:
+
+1. Ejecutar `docker-compose up --build`
+2. Verificar que los contenedores se ejecutan sin errores
+3. Acceder a http://localhost:5173 para el frontend
+4. Acceder a http://localhost:8000/docs para la documentación del backend
+5. Probar algunos endpoints de la API
+
+¡Listo! Ahora el proyecto puede ejecutarse en cualquier máquina con solo clonar el repositorio y ejecutar `docker-compose up`.
